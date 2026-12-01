@@ -15,11 +15,23 @@ RUN ARCH=$(uname -m) && \
     curl -L "https://github.com/regclient/regclient/releases/download/${REGCTL_VERSION}/regctl-linux-${REGCTL_ARCH}" > /usr/local/bin/regctl && \
     chmod 755 /usr/local/bin/regctl
 
+# Install Helm
+ARG HELM_VERSION=v4.3.2
+ENV HELM_VERSION=${HELM_VERSION}
+RUN ARCH=$(uname -m) && \
+    if [ "$ARCH" = "x86_64" ]; then HELM_ARCH="amd64"; \
+    elif [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then HELM_ARCH="arm64"; \
+    else echo "Unsupported architecture: $ARCH" && exit 1; fi && \
+    curl -L "https://get.helm.sh/helm-${HELM_VERSION}-linux-${HELM_ARCH}.tar.gz" | tar -xz -C /tmp && \
+    mv /tmp/linux-${HELM_ARCH}/helm /usr/local/bin/helm && \
+    chmod 755 /usr/local/bin/helm && \
+    rm -rf /tmp/linux-${HELM_ARCH}
+
 # Set up app directory
 WORKDIR /app
 
 # Copy scripts into the container
-COPY replicator.sh staging.sh fetch-image.txt.sh /app/
+COPY replicator.sh staging.sh fetch-image.txt.sh replicate-helm.sh /app/
 
 # Make them executable
 RUN chmod +x /app/*.sh

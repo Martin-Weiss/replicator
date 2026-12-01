@@ -1,0 +1,70 @@
+# charts.yaml.example
+# Define Helm charts to replicate to the target registry
+# If you don't know the exact version or want the newest one, set version to "latest"
+
+charts:
+  # Rancher Prime
+  - name: rancher
+    repo: https://charts.rancher.com/server-charts/prime
+
+  # Rancher v2.15 Releases
+  - name: rancher-backup
+    repo: https://raw.githubusercontent.com/rancher/charts/release-v2.15
+  - name: rancher-backup-crd
+    repo: https://raw.githubusercontent.com/rancher/charts/release-v2.15
+  - name: rancher-monitoring
+    repo: https://raw.githubusercontent.com/rancher/charts/release-v2.15
+  - name: rancher-monitoring-crd
+    repo: https://raw.githubusercontent.com/rancher/charts/release-v2.15
+  - name: rancher-monitoring-dashboards
+    repo: https://raw.githubusercontent.com/rancher/charts/release-v2.15
+  - name: rancher-logging
+    repo: https://raw.githubusercontent.com/rancher/charts/release-v2.15
+  - name: rancher-logging-crd
+    repo: https://raw.githubusercontent.com/rancher/charts/release-v2.15
+  - name: rancher-compliance
+    repo: https://raw.githubusercontent.com/rancher/charts/release-v2.15
+  - name: rancher-compliance-crd
+    repo: https://raw.githubusercontent.com/rancher/charts/release-v2.15
+  - name: longhorn
+    repo: https://raw.githubusercontent.com/rancher/charts/release-v2.15
+  - name: longhorn-crd
+    repo: https://raw.githubusercontent.com/rancher/charts/release-v2.15
+  - name: neuvector
+    repo: https://raw.githubusercontent.com/rancher/charts/release-v2.15
+  - name: neuvector-crd
+    repo: https://raw.githubusercontent.com/rancher/charts/release-v2.15
+  - name: neuvector-monitor
+    repo: https://raw.githubusercontent.com/rancher/charts/release-v2.15
+
+  # SUSE Observability
+  - name: suse-observability
+    repo: https://charts.rancher.com/server-charts/prime/suse-observability
+  - name: suse-observability-agent
+    repo: https://charts.rancher.com/server-charts/prime/suse-observability
+  - name: suse-observability-values
+    repo: https://charts.rancher.com/server-charts/prime/suse-observability
+
+  # dp.apps.rancher.io (OCI Charts)
+  - name: apache-kafka
+    repo: oci://dp.apps.rancher.io/charts
+  - name: metallb
+    repo: oci://dp.apps.rancher.io/charts
+  - name: cert-manager
+    repo: oci://dp.apps.rancher.io/charts
+  - name: cloudnative-pg
+    repo: oci://dp.apps.rancher.io/charts
+  - name: vault
+    repo: oci://dp.apps.rancher.io/charts
+  - name: external-secrets-operator
+    repo: oci://dp.apps.rancher.io/charts
+  - name: suse-storage
+    repo: oci://dp.apps.rancher.io/charts
+
+  # NVIDIA GPU Operator
+  - name: gpu-operator
+    repo: https://helm.ngc.nvidia.com/nvidia
+
+  # Harvester Extra Dashboards
+  - name: harvester-extra-dashboards
+    repo: https://doccaz.github.io/harvester-extra-dashboards

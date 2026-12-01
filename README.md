@@ -7,7 +7,8 @@ This project provides an automated, containerized solution to replicate, synchro
 The toolset includes:
 1. **`fetch-image.txt.sh`**: Scrapes and downloads lists of required images from common distribution sources (e.g., K3s, RKE2, Rancher).
 2. **`replicator.sh`**: Synchronizes images from multiple source registries to your target registry based on the `.txt` lists.
-3. **`staging.sh`**: Promotes artifacts from an initial registry location through multiple stages (e.g., `rke-test` -> `rke-int` -> `rke-prod`) based on your configuration.
+3. **`replicate-helm.sh`**: Copies Helm charts from external HTTPS or OCI repositories and pushes them directly to `oci://<target-registry>/helm`.
+4. **`staging.sh`**: Promotes artifacts from an initial registry location through multiple stages (e.g., `rke-test` -> `rke-int` -> `rke-prod`) based on your configuration.
 
 All scripts use the standalone `regctl` tool to directly map and stream layers without depending on local Docker or Podman daemons during runtime. The entire environment is containerized for seamless execution.
 
@@ -87,7 +88,27 @@ Use the wrapper script:
 
 Logs will be generated both locally on your screen and saved internally. If you need to redirect logs, you can do so normally (e.g., `./run-replicate.sh > out.log`).
 
-### 4. Promotion / Staging
+### 4. Replicate Helm Charts
+
+The Helm replicator takes a list of charts configured in `charts.yaml`, downloads them (from either traditional HTTPS repos or OCI repos), and pushes the `.tgz` archives straight into your target registry under the `helm/` directory.
+
+Copy `charts.yaml.example` to `charts.yaml` and configure it:
+```yaml
+charts:
+  - name: rancher
+    repo: https://releases.rancher.com/server-charts/latest
+    version: 2.8.3
+  - name: mariadb
+    repo: oci://registry-1.docker.io/bitnamicharts
+    version: 19.0.1
+```
+
+Run the Helm replication wrapper:
+```bash
+./run-helm-replicate.sh
+```
+
+### 5. Promotion / Staging
 
 If you want to move images between environments inside the same server, use the staging wrapper script.
 

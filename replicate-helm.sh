@@ -1,0 +1,290 @@
+#!/usr/bin/env bash
+
+# replicate-helm.sh
+# Replicate Helm charts from external HTTPS/OCI repositories to the target OCI registry.
+
+set -euo pipefail
+
+CONFIG_FILE="config.yaml"
+CHARTS_FILE="charts.yaml"
+LOG_FILE="helm_replicator.log"
+
+usage() {
+    echo "Usage: $0 [-c <config.yaml>] [-f <charts.yaml>]"
+    echo ""
+    echo "Example:"
+    echo "  $0 -c config.yaml -f charts.yaml"
+    exit 1
+}
+
+while getopts "c:f:h" opt; do
+    case ${opt} in
+        c ) CONFIG_FILE=$OPTARG ;;
+        f ) CHARTS_FILE=$OPTARG ;;
+        h ) usage ;;
+        * ) usage ;;
+    esac
+done
+shift $((OPTIND -1))
+
+if [[ ! -f "$CONFIG_FILE" ]]; then
+    echo "ERROR: Configuration file '$CONFIG_FILE' not found."
+    exit 1
+fi
+
+if [[ ! -f "$CHARTS_FILE" ]]; then
+    echo "ERROR: Charts configuration file '$CHARTS_FILE' not found."
+    exit 1
+fi
+
+# Ensure helm is installed
+if ! command -v helm &> /dev/null; then
+    echo "ERROR: 'helm' is required but not installed."
+    exit 1
+fi
+
+> "$LOG_FILE"
+
+log() {
+    local msg="$1"
+    local ts
+    ts=$(date '+%Y-%m-%d %H:%M:%S')
+    echo "[$ts] $msg" | tee -a "$LOG_FILE"
+}
+
+log "Starting Helm replication process."
+
+# Create isolated helm directories so we don't pollute the host or fail on permissions
+export HELM_CACHE_HOME=$(mktemp -d)
+export HELM_CONFIG_HOME=$(mktemp -d)
+export HELM_DATA_HOME=$(mktemp -d)
+export REGCTL_CONF_DIR=$(mktemp -d)
+CHART_DOWNLOAD_DIR=$(mktemp -d)
+trap 'rm -rf "$HELM_CACHE_HOME" "$HELM_CONFIG_HOME" "$HELM_DATA_HOME" "$REGCTL_CONF_DIR" "$CHART_DOWNLOAD_DIR"' EXIT
+
+# Parse config.yaml for target_registry and credentials
+AWK_SCRIPT='
+/^target_registry:/ {
+    val = $0; sub(/^target_registry:[ \t]*/, "", val); gsub(/["\x27]/, "", val);
+    print "TARGET_REGISTRY=\"" val "\""
+}
+/^credentials:[ \t]*$/ { in_creds=1; next }
+/^[a-zA-Z_-]+:/ && !/^credentials:/ { in_creds=0 }
+in_creds && /^[ \t]+-[ \t]+registry:/ {
+    val = $0; sub(/^[ \t]+-[ \t]+registry:[ \t]*/, "", val); gsub(/["\x27]/, "", val);
+    reg = val
+}
+in_creds && /^[ \t]+username:/ {
+    val = $0; sub(/^[ \t]+username:[ \t]*/, "", val); gsub(/["\x27]/, "", val);
+    user = val
+}
+in_creds && /^[ \t]+password:/ {
+    val = $0; sub(/^[ \t]+password:[ \t]*/, "", val); gsub(/["\x27]/, "", val);
+    pass = val
+    if (reg != "") {
+        # Log into the registry using Helm and regctl
+        print "set -o pipefail; helm registry login \"" reg "\" -u \"" user "\" -p \"" pass "\" 2>&1 | tee -a \"$LOG_FILE\" || echo \"Failed to login to " reg "\" | tee -a \"$LOG_FILE\""
+        print "HOME=\"$REGCTL_CONF_DIR\" regctl registry login \"" reg "\" -u \"" user "\" -p \"" pass "\" 2>&1 | tee -a \"$LOG_FILE\" || echo \"Failed to login to " reg "\" | tee -a \"$LOG_FILE\""
+    }
+}
+'
+
+EVAL_CMD=$(awk "$AWK_SCRIPT" "$CONFIG_FILE")
+eval "$EVAL_CMD"
+
+if [[ -z "${TARGET_REGISTRY:-}" ]]; then
+    log "ERROR: target_registry not defined in $CONFIG_FILE"
+    exit 1
+fi
+TARGET_REGISTRY="${TARGET_REGISTRY%/}"
+
+# Parse charts.yaml
+AWK_CHARTS='
+/^charts:[ \t]*$/ { in_charts=1; next }
+/^[a-zA-Z_-]+:/ && !/^charts:/ { in_charts=0 }
+in_charts && /^[ \t]+-[ \t]+name:/ {
+    if (name != "") {
+        print name "|" repo "|" version
+    }
+    val=$0; sub(/^[ \t]+-[ \t]+name:[ \t]*/, "", val); gsub(/["\x27]/, "", val);
+    name=val
+    repo=""
+    version=""
+}
+in_charts && /^[ \t]+repo:/ {
+    val=$0; sub(/^[ \t]+repo:[ \t]*/, "", val); gsub(/["\x27]/, "", val);
+    repo=val
+}
+in_charts && /^[ \t]+version:/ {
+    val=$0; sub(/^[ \t]+version:[ \t]*/, "", val); gsub(/["\x27]/, "", val);
+    version=val
+}
+END {
+    if (name != "") {
+        print name "|" repo "|" version
+    }
+}
+'
+
+cd "$CHART_DOWNLOAD_DIR"
+
+mapfile -t CHARTS_LIST < <(awk "$AWK_CHARTS" "$CHARTS_FILE")
+
+declare -A TARGET_EXISTING=()
+log "Fetching existing Helm chart tags from target registry for pre-comparison..."
+declare -A UNIQUE_NAMES=()
+for chart_line in "${CHARTS_LIST[@]}"; do
+    name=$(echo "$chart_line" | awk -F'|' '{print $1}')
+    if [[ -n "$name" ]]; then
+        UNIQUE_NAMES["$name"]=1
+    fi
+done
+
+for name in "${!UNIQUE_NAMES[@]}"; do
+    tags=$(HOME="$REGCTL_CONF_DIR" regctl tag ls "${TARGET_REGISTRY}/helm/${name}" 2>/dev/null || true)
+    for t in $tags; do
+        TARGET_EXISTING["${name}:${t}"]=1
+    done
+done
+
+TOTAL_CHARTS=0
+SUCCESS_COUNT=0
+FAILED_COUNT=0
+SKIPPED_COUNT=0
+
+declare -a REPLICATED_CHARTS=()
+declare -a SKIPPED_CHARTS=()
+declare -a FAILED_CHARTS=()
+
+for chart_line in "${CHARTS_LIST[@]}"; do
+    name=$(echo "$chart_line" | awk -F'|' '{print $1}')
+    repo=$(echo "$chart_line" | awk -F'|' '{print $2}')
+    version=$(echo "$chart_line" | awk -F'|' '{print $3}')
+
+    if [[ -z "$name" || -z "$repo" ]]; then continue; fi
+    TOTAL_CHARTS=$((TOTAL_CHARTS + 1))
+    
+    display_version="${version:-latest}"
+    if [[ "$version" == "latest" ]]; then
+        version="" # clear it so helm treats it as absent
+    fi
+
+    # Pre-check if explicit version is already on target
+    if [[ -n "$version" && -n "${TARGET_EXISTING["${name}:${version}"]:-}" ]]; then
+        log "SKIP: Chart $name:$version already exists on target registry (pre-check)."
+        SKIPPED_COUNT=$((SKIPPED_COUNT + 1))
+        SKIPPED_CHARTS+=("$name:$version")
+        continue
+    fi
+    
+    log "Replicating Chart: $name ($display_version) from $repo"
+
+    VERSION_ARGS=()
+    if [[ -n "$version" ]]; then
+        VERSION_ARGS=("--version" "$version")
+    fi
+
+    # Find resulting archive file instead of relying on $version string
+    # We will just wildcard search for the downloaded file later since helm pull fetches it into the current directory
+    CHART_ARCHIVE=""
+
+    if [[ "$repo" == oci://* ]]; then
+        if helm pull "$repo/$name" "${VERSION_ARGS[@]}" 2>&1 | tee -a "$LOG_FILE"; then
+            log "SUCCESS: Pulled OCI chart $name:$display_version"
+        else
+            log "ERROR: Failed to pull OCI chart $name:$display_version"
+            FAILED_COUNT=$((FAILED_COUNT + 1))
+            FAILED_CHARTS+=("$name:$display_version (pull failed)")
+            continue
+        fi
+    else
+        # HTTPS Repo
+        if helm repo add "$name" "$repo" --force-update 2>&1 | tee -a "$LOG_FILE"; then
+            if helm pull "$name/$name" "${VERSION_ARGS[@]}" 2>&1 | tee -a "$LOG_FILE"; then
+                log "SUCCESS: Pulled HTTPS chart $name:$display_version"
+            else
+                log "ERROR: Failed to pull HTTPS chart $name:$display_version"
+                FAILED_COUNT=$((FAILED_COUNT + 1))
+                FAILED_CHARTS+=("$name:$display_version (pull failed)")
+                continue
+            fi
+        else
+            log "ERROR: Failed to add Helm repo $repo"
+            FAILED_COUNT=$((FAILED_COUNT + 1))
+            FAILED_CHARTS+=("$name:$display_version (repo add failed)")
+            continue
+        fi
+    fi
+
+    # Push the downloaded archive to the target registry
+    # Format: oci://<target-registry>/helm
+    TARGET_OCI="oci://${TARGET_REGISTRY}/helm"
+    
+    # Locate the downloaded chart archive
+    CHART_ARCHIVE=$(ls ${name}-*.tgz 2>/dev/null | head -n 1 || true)
+    
+    if [[ -n "$CHART_ARCHIVE" && -f "$CHART_ARCHIVE" ]]; then
+        # Extract exact version from Chart.yaml inside the tarball
+        ACTUAL_VERSION=$(tar -xzOf "$CHART_ARCHIVE" "${name}/Chart.yaml" 2>/dev/null | grep '^version:' | awk '{print $2}' | tr -d '"' | tr -d "'" || true)
+        
+        if [[ -z "$ACTUAL_VERSION" ]]; then
+            # fallback to parsing filename if tar fails
+            ACTUAL_VERSION=$(basename "$CHART_ARCHIVE" .tgz | sed "s/^${name}-//")
+        fi
+
+        # Check if chart version already exists on target using our cache
+        if [[ -n "${TARGET_EXISTING["${name}:${ACTUAL_VERSION}"]:-}" ]]; then
+            log "SKIP: Chart $name:$ACTUAL_VERSION already exists on target registry."
+            SKIPPED_COUNT=$((SKIPPED_COUNT + 1))
+            SKIPPED_CHARTS+=("$name:$ACTUAL_VERSION")
+        else
+            if helm push "$CHART_ARCHIVE" "$TARGET_OCI" 2>&1 | tee -a "$LOG_FILE"; then
+                log "SUCCESS: Pushed $CHART_ARCHIVE to $TARGET_OCI"
+                SUCCESS_COUNT=$((SUCCESS_COUNT + 1))
+                REPLICATED_CHARTS+=("$name:$ACTUAL_VERSION")
+                TARGET_EXISTING["${name}:${ACTUAL_VERSION}"]=1
+            else
+                log "ERROR: Failed to push $CHART_ARCHIVE to $TARGET_OCI"
+                FAILED_COUNT=$((FAILED_COUNT + 1))
+                FAILED_CHARTS+=("$name:$ACTUAL_VERSION (push failed)")
+            fi
+        fi
+        
+        # Clean up so it doesn't affect subsequent runs with same chart name
+        rm -f "$CHART_ARCHIVE"
+    else
+        log "ERROR: Chart archive for $name was not found after pull operation."
+        FAILED_COUNT=$((FAILED_COUNT + 1))
+        FAILED_CHARTS+=("$name:$display_version (archive not found)")
+    fi
+
+done
+
+log "--- Helm Replication Summary ---"
+log "Total Charts Attempted: $TOTAL_CHARTS"
+log "Successfully Replicated: $SUCCESS_COUNT"
+log "Skipped (Already Existed): $SKIPPED_COUNT"
+log "Failed to Replicate: $FAILED_COUNT"
+
+if [[ ${#REPLICATED_CHARTS[@]} -gt 0 ]]; then
+    log "--- Replicated Chart Versions ---"
+    for chart in "${REPLICATED_CHARTS[@]}"; do
+        log "  - $chart"
+    done
+fi
+
+if [[ ${#SKIPPED_CHARTS[@]} -gt 0 ]]; then
+    log "--- Skipped Chart Versions ---"
+    for chart in "${SKIPPED_CHARTS[@]}"; do
+        log "  - $chart"
+    done
+fi
+
+if [[ ${#FAILED_CHARTS[@]} -gt 0 ]]; then
+    log "--- Failed Charts ---"
+    for chart in "${FAILED_CHARTS[@]}"; do
+        log "  - $chart"
+    done
+fi
+
+log "Detailed execution log: $LOG_FILE"
