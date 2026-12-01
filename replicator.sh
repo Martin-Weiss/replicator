@@ -45,10 +45,9 @@ if [[ ! -f "$CONFIG_FILE" ]]; then
     exit 1
 fi
 
-# Ensure podman is installed
-if ! command -v podman &> /dev/null; then
-    echo "ERROR: 'podman' is required but not installed."
-    echo "Please install podman and try again."
+# Ensure regctl is installed
+if ! command -v regctl &> /dev/null; then
+    echo "ERROR: 'regctl' is required but not installed."
     exit 1
 fi
 
@@ -76,7 +75,7 @@ chmod 777 "$REGCTL_CONF_DIR"
 
 # Wrapper to execute regctl within the Podman container
 run_regctl() {
-    podman run --rm -i -v /etc/ssl/ca-bundle.pem:/etc/pki/tls/certs/ca-bundle.crt:ro -v "$REGCTL_CONF_DIR:/home/appuser/.regctl" "$REGCTL_IMAGE" "$@"
+    HOME="$REGCTL_CONF_DIR" regctl "$@"
 }
 
 # Defaults for configuration
@@ -86,10 +85,6 @@ ARCHITECTURES=()
 # Parse YAML config for target registry, regctl image, concurrency, architectures, and logins
 # We use awk to generate bash commands that we will evaluate.
 AWK_SCRIPT='
-/^regctl_image:/ {
-    val = $0; sub(/^regctl_image:[ \t]*/, "", val); gsub(/["\x27]/, "", val);
-    print "REGCTL_IMAGE=\"" val "\""
-}
 /^target_registry:/ {
     val = $0; sub(/^target_registry:[ \t]*/, "", val); gsub(/["\x27]/, "", val);
     print "TARGET_REGISTRY=\"" val "\""
@@ -118,7 +113,7 @@ in_creds && /^[ \t]+password:/ {
     val = $0; sub(/^[ \t]+password:[ \t]*/, "", val); gsub(/["\x27]/, "", val);
     pass = val
     if (reg != "") {
-        print "run_regctl registry login \"" reg "\" -u \"" user "\" -p \"" pass "\" >> \"$LOG_FILE\" 2>&1 || echo \"Failed to login to " reg "\" >> \"$LOG_FILE\""
+        print "set -o pipefail; HOME=\"$REGCTL_CONF_DIR\" regctl registry login \"" reg "\" -u \"" user "\" -p \"" pass "\" 2>&1 | tee -a \"$LOG_FILE\" || echo \"Failed to login to " reg "\" | tee -a \"$LOG_FILE\""
     }
 }
 '
@@ -126,12 +121,6 @@ in_creds && /^[ \t]+password:/ {
 # Evaluate the generated script to set TARGET_REGISTRY, REGCTL_IMAGE, PARALLEL_JOBS, ARCHITECTURES, and perform logins
 EVAL_CMD=$(awk "$AWK_SCRIPT" "$CONFIG_FILE")
 eval "$EVAL_CMD"
-
-# Fallback to default if regctl_image was not provided in the configuration
-if [[ -z "${REGCTL_IMAGE:-}" ]]; then
-    REGCTL_IMAGE="docker.io/regclient/regctl:v0.11.7"
-    log "regctl_image not defined in $CONFIG_FILE, using default: $REGCTL_IMAGE"
-fi
 
 if [[ -z "${TARGET_REGISTRY:-}" ]]; then
     log "ERROR: target_registry not defined in $CONFIG_FILE"
@@ -141,7 +130,6 @@ fi
 # Remove trailing slash if present
 TARGET_REGISTRY="${TARGET_REGISTRY%/}"
 log "Target Registry: $TARGET_REGISTRY"
-log "Regctl Image: $REGCTL_IMAGE"
 log "Parallel Jobs: $PARALLEL_JOBS"
 
 PLATFORM_ARGS=""
@@ -229,10 +217,11 @@ for SRC in "${MISSING_IMAGES[@]}"; do
 done
 
 # Export variables needed by xargs subshell
-export REGCTL_CONF_DIR REGCTL_IMAGE PLATFORM_ARGS LOG_FILE SUCCESS_FILE FAILED_FILE
+export REGCTL_CONF_DIR PLATFORM_ARGS LOG_FILE SUCCESS_FILE FAILED_FILE
 
 # Run copies in parallel processes using xargs
 xargs -P "$PARALLEL_JOBS" -n 1 -I {} bash -c '
+    set -o pipefail
     INPUT="{}"
     SRC="${INPUT%|*}"
     TARGET_IMAGE="${INPUT#*|}"
@@ -241,7 +230,7 @@ xargs -P "$PARALLEL_JOBS" -n 1 -I {} bash -c '
     echo "[$ts] COPYING: $SRC -> $TARGET_IMAGE" | tee -a "$LOG_FILE"
     
     # Intentionally unquoted $PLATFORM_ARGS to expand into multiple parameters
-    if podman run --rm -i -v /etc/ssl/ca-bundle.pem:/etc/pki/tls/certs/ca-bundle.crt:ro -v "$REGCTL_CONF_DIR:/home/appuser/.regctl" "$REGCTL_IMAGE" image copy $PLATFORM_ARGS --digest-tags "$SRC" "$TARGET_IMAGE" >> "$LOG_FILE" 2>&1; then
+    if HOME="$REGCTL_CONF_DIR" regctl image copy $PLATFORM_ARGS --digest-tags "$SRC" "$TARGET_IMAGE" 2>&1 | tee -a "$LOG_FILE"; then
         ts=$(date "+%Y-%m-%d %H:%M:%S")
         echo "[$ts] SUCCESS: Replicated to $TARGET_IMAGE" | tee -a "$LOG_FILE"
         echo "$SRC -> $TARGET_IMAGE" >> "$SUCCESS_FILE"

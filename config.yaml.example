@@ -1,10 +1,25 @@
-regctl_image: "docker.io/regclient/regctl:v0.11.7"
 target_registry: "registry01.suse"
 
-parallel_jobs: 1
+# Build and Container Variables
+image_name: "replicator:latest"
+base_image: "registry.suse.com/bci/bci-base:16.1"
+regctl_version: "v0.11.7"
 
+# Number of concurrent replications
+parallel_jobs: 4
+# Specific architectures to replicate (optional)
+# If omitted or empty, all available architectures in the manifest are copied.
 architectures:
   - linux/amd64
+  - linux/arm64
+
+# Stages for the staging.sh script
+# The script promotes images sequentially.
+# The source for the first stage is the target_registry root.
+stages:
+  - rke-test
+  - rke-int
+  - rke-prod
 
 credentials:
   - registry: "registry01.suse"
