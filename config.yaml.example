@@ -1,0 +1,27 @@
+regctl_image: "docker.io/regclient/regctl:v0.11.7"
+target_registry: "registry01.suse"
+
+parallel_jobs: 1
+
+architectures:
+  - linux/amd64
+
+credentials:
+  - registry: "registry01.suse"
+    username: "staging"
+    password: "password"
+  - registry: "dp.apps.rancher.io"
+    username: "user1"
+    password: "password1"
+  - registry: "quay.io"
+    username: "user2"
+    password: "password2"
+
+prime: true
+rke2_versions: "v1.36.6+rke2r2"
+k3s_versions: "v1.36.6+k3s1"
+rancher_versions: "v2.15.4"
+
+harvesterprime: false
+harvester_versions: "v1.9.1"
+
