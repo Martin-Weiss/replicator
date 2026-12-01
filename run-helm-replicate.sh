@@ -28,5 +28,6 @@ podman run --rm -it \
   -v /etc/ssl/ca-bundle.pem:/etc/ssl/ca-bundle.pem:ro \
   -v "$(pwd)/config.yaml:/app/config.yaml:ro" \
   -v "$(pwd)/charts.yaml:/app/charts.yaml:ro" \
+  -v "$(pwd)/images:/app/images" \
   "$IMAGE_NAME" \
   /app/replicate-helm.sh -c /app/config.yaml -f /app/charts.yaml

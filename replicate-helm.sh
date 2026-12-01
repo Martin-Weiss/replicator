@@ -68,6 +68,10 @@ AWK_SCRIPT='
     val = $0; sub(/^target_registry:[ \t]*/, "", val); gsub(/["\x27]/, "", val);
     print "TARGET_REGISTRY=\"" val "\""
 }
+/^prime:/ {
+    val = $0; sub(/^prime:[ \t]*/, "", val); gsub(/["\x27]/, "", val);
+    print "PRIME=\"" val "\""
+}
 /^credentials:[ \t]*$/ { in_creds=1; next }
 /^[a-zA-Z_-]+:/ && !/^credentials:/ { in_creds=0 }
 in_creds && /^[ \t]+-[ \t]+registry:/ {
@@ -171,10 +175,15 @@ for chart_line in "${CHARTS_LIST[@]}"; do
 
     # Pre-check if explicit version is already on target
     if [[ -n "$version" && -n "${TARGET_EXISTING["${name}:${version}"]:-}" ]]; then
-        log "SKIP: Chart $name:$version already exists on target registry (pre-check)."
-        SKIPPED_COUNT=$((SKIPPED_COUNT + 1))
-        SKIPPED_CHARTS+=("$name:$version")
-        continue
+        # Ensure we also have the images text file generated for the replicator
+        if [[ -f "/app/images/${name}-${version}-images.txt" ]]; then
+            log "SKIP: Chart $name:$version already exists on target registry and images file present (pre-check)."
+            SKIPPED_COUNT=$((SKIPPED_COUNT + 1))
+            SKIPPED_CHARTS+=("$name:$version")
+            continue
+        else
+            log "INFO: Chart $name:$version exists on target, but /app/images/${name}-${version}-images.txt is missing. Pulling to extract images."
+        fi
     fi
     
     log "Replicating Chart: $name ($display_version) from $repo"
@@ -231,6 +240,100 @@ for chart_line in "${CHARTS_LIST[@]}"; do
             # fallback to parsing filename if tar fails
             ACTUAL_VERSION=$(basename "$CHART_ARCHIVE" .tgz | sed "s/^${name}-//")
         fi
+
+        # --- IMAGE EXTRACTION LOGIC ---
+        IMAGE_TXT_FILE="/app/images/${name}-${ACTUAL_VERSION}-images.txt"
+        mkdir -p /app/images
+        
+        log "Extracting images from $name to ${name}-${ACTUAL_VERSION}-images.txt"
+        
+        if [[ "$repo" == *dp.apps.rancher.io* ]]; then
+            tar -xzOf "$CHART_ARCHIVE" "${name}/images-lock.yaml" 2>/dev/null > tmp_lock.yaml || true
+            if [ -s tmp_lock.yaml ]; then
+                 grep -oE 'image:[[:space:]]*"?([^"]+)"?' tmp_lock.yaml | awk '{print $2}' | tr -d '"'"'" > "$IMAGE_TXT_FILE"
+            else
+                 log "WARN: images-lock.yaml not found or empty for $name"
+                 touch "$IMAGE_TXT_FILE"
+            fi
+            rm -f tmp_lock.yaml
+        elif [[ "$name" == "suse-observability" ]]; then
+            log "Using specialized o11y-get-images.sh for $name"
+            curl -sLO https://raw.githubusercontent.com/StackVista/helm-charts/master/stable/suse-observability/installation/o11y-get-images.sh
+            chmod +x o11y-get-images.sh
+            ./o11y-get-images.sh -f "$CHART_ARCHIVE" > "$IMAGE_TXT_FILE" || true
+            rm -f o11y-get-images.sh
+        elif [[ "$name" == "suse-observability-agent" ]]; then
+            log "Using specialized o11y-agent-get-images.sh for $name"
+            curl -sLO https://raw.githubusercontent.com/StackVista/helm-charts/master/stable/suse-observability-agent/installation/o11y-agent-get-images.sh
+            chmod +x o11y-agent-get-images.sh
+            ./o11y-agent-get-images.sh -f "$CHART_ARCHIVE" > "$IMAGE_TXT_FILE" || true
+            rm -f o11y-agent-get-images.sh
+        else
+            tmp_extract=$(mktemp -d)
+            tar -xzf "$CHART_ARCHIVE" -C "$tmp_extract"
+            
+            # Use helm template to render the chart and extract images from the actual kubernetes manifests
+            if helm template "$name" "$CHART_ARCHIVE" > "$tmp_extract/rendered.yaml" 2>/dev/null; then
+                # Grab explicitly marked image: fields
+                awk '/^[[:space:]]*image:[[:space:]]*/ {
+                    val = $0; sub(/^[[:space:]]*image:[[:space:]]*"?/, "", val); sub(/"?[[:space:]]*$/, "", val); gsub(/\x27/, "", val);
+                    if (val != "") print val
+                }' "$tmp_extract/rendered.yaml" >> "$IMAGE_TXT_FILE" || true
+                
+                # Grab any full image strings from the rendered output (catches env vars, CRD values, etc)
+                grep -hoE '([a-zA-Z0-9.-]+(:[0-9]+)?/)?([a-zA-Z0-9._/-]+/)+[a-zA-Z0-9._/-]+:[a-zA-Z0-9._/-]+' "$tmp_extract/rendered.yaml" | grep -v 'http' >> "$IMAGE_TXT_FILE" || true
+            fi
+            rm -rf "$tmp_extract"
+        fi
+        
+        # Normalize and filter extracted images
+        if [ -s "$IMAGE_TXT_FILE" ]; then
+            awk -v prime="${PRIME:-false}" '{
+                img = $0
+                gsub(/^[ \t]+|[ \t]+$/, "", img)
+                gsub(/^"|"$/, "", img)
+                
+                if (img == "" || img ~ / / || img ~ /{{/ || img ~ /\$/) next
+                
+                # Filter out obvious non-images
+                if (img !~ /\// && img !~ /:/) next
+                if (img ~ /^kubernetes\.io\//) next # k8s labels (e.g. kubernetes.io/os:linux)
+                if (img ~ /^app\.kubernetes\.io\//) next # k8s app labels
+                if (img ~ /^helm\.sh\//) next # helm tracking labels
+                if (img ~ /^127\.0\.0\.1/ || img ~ /^localhost/) next
+                if (img ~ /my\.registry\.local/) next
+                if (img ~ /^test\// && img ~ /operator|kubectl/) next # dummy test images from comments/tests
+                if (img ~ /:\/\//) next # URLs (e.g. http://)
+                if (img ~ /-[a-zA-Z0-9]+:[0-9]{2,5}(\/|$)/) next # Matches internal k8s service endpoints (e.g. longhorn-backend:9500)
+                
+                # Fix accidental double slashes
+                gsub(/\/\//, "/", img)
+                
+                # Add docker.io if no registry hostname is present
+                if (img !~ /\//) {
+                    img = "docker.io/library/" img
+                } else {
+                    split(img, p, "/")
+                    if (p[1] !~ /\./ && p[1] !~ /localhost/ && p[1] !~ /:/) {
+                        img = "docker.io/" img
+                    }
+                }
+                
+                # Apply Rancher Prime substitutions
+                if (prime == "true" && img ~ /^docker\.io\/rancher\//) {
+                    sub(/^docker\.io\/rancher\//, "registry.rancher.com/rancher/", img)
+                }
+
+                print img
+            }' "$IMAGE_TXT_FILE" | sort -u > "${IMAGE_TXT_FILE}.tmp"
+            mv "${IMAGE_TXT_FILE}.tmp" "$IMAGE_TXT_FILE"
+        fi
+        
+        if [ ! -s "$IMAGE_TXT_FILE" ]; then
+             log "WARN: No images found or extracted for $name"
+             rm -f "$IMAGE_TXT_FILE"
+        fi
+        # --- END IMAGE EXTRACTION LOGIC ---
 
         # Check if chart version already exists on target using our cache
         if [[ -n "${TARGET_EXISTING["${name}:${ACTUAL_VERSION}"]:-}" ]]; then
