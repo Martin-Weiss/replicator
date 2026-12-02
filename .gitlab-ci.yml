@@ -1,3 +1,14 @@
+workflow:
+  rules:
+    - changes:
+        - charts.yaml
+        - config.yaml
+        - Dockerfile
+        - fetch-image.txt.sh
+        - replicate-helm.sh
+        - replicator.sh
+        - staging.sh
+
 stages:
   - build-replicator-image
   - fetch-image-text-files
@@ -41,6 +52,13 @@ build-replicator-image:
   image:
     name: gcr.io/kaniko-project/executor:v1.23.2-debug
     entrypoint: [""]
+  rules:
+    - changes:
+        - Dockerfile
+        - fetch-image.txt.sh
+        - replicate-helm.sh
+        - replicator.sh
+        - staging.sh
   before_script:
     - mkdir -p /kaniko/.docker
     - echo "{\"auths\":{\"registry01.suse\":{\"auth\":\"$(printf "%s:%s" "${REGISTRY_USER}" "${REGISTRY_PASSWORD}" | base64 | tr -d '\n')\"}}}" > /kaniko/.docker/config.json
@@ -58,13 +76,13 @@ fetch-image-text-files:
     name: ${IMAGE_NAME}
     entrypoint: [""]
   script:
-    - /app/fetch-image.txt.sh -c ${CI_PROJECT_DIR}/config.yaml
+    - bash ${CI_PROJECT_DIR}/fetch-image.txt.sh -c ${CI_PROJECT_DIR}/config.yaml
   artifacts:
     name: "images-${CI_COMMIT_REF_SLUG}"
     paths:
       - images/
     when: always
-    expire_in: 1 day
+    expire_in: 40 days
 
 replicate-helm-charts:
   stage: replicate-helm-charts
@@ -75,13 +93,13 @@ replicate-helm-charts:
     - echo "${REGISTRY_CA_CERT}" >> /etc/pki/trust/anchors/registry01.suse.crt
     - update-ca-certificates
   script:
-    - /app/replicate-helm.sh -c ${CI_PROJECT_DIR}/config.yaml -f ${CI_PROJECT_DIR}/charts.yaml
+    - bash ${CI_PROJECT_DIR}/replicate-helm.sh -c ${CI_PROJECT_DIR}/config.yaml -f ${CI_PROJECT_DIR}/charts.yaml -i ${CI_PROJECT_DIR}/images
   artifacts:
     name: "images-${CI_COMMIT_REF_SLUG}"
     paths:
       - images/
     when: always
-    expire_in: 1 day
+    expire_in: 40 days
 
 replicate-images:
   stage: replicate-images
@@ -92,13 +110,13 @@ replicate-images:
     - echo "${REGISTRY_CA_CERT}" >> /etc/pki/trust/anchors/registry01.suse.crt
     - update-ca-certificates
   script:
-    - /app/replicator.sh -c ${CI_PROJECT_DIR}/config.yaml
+    - bash ${CI_PROJECT_DIR}/replicator.sh -c ${CI_PROJECT_DIR}/config.yaml
   artifacts:
     name: "images-${CI_COMMIT_REF_SLUG}"
     paths:
       - images/
     when: always
-    expire_in: 1 day
+    expire_in: 40 days
 
 stage-replicated-to-test:
   stage: stage-replicated-to-test
@@ -109,7 +127,7 @@ stage-replicated-to-test:
     - echo "${REGISTRY_CA_CERT}" >> /etc/pki/trust/anchors/registry01.suse.crt
     - update-ca-certificates
   script:
-    - /app/staging.sh rke-test
+    - bash ${CI_PROJECT_DIR}/staging.sh -c ${CI_PROJECT_DIR}/config.yaml rke-test
   rules:
     - if: $CI_COMMIT_BRANCH == "main"
       when: manual
@@ -118,7 +136,7 @@ stage-replicated-to-test:
     paths:
       - images/
     when: always
-    expire_in: 1 day
+    expire_in: 40 days
 
 stage-test-to-int:
   stage: stage-test-to-int
@@ -129,7 +147,7 @@ stage-test-to-int:
     - echo "${REGISTRY_CA_CERT}" >> /etc/pki/trust/anchors/registry01.suse.crt
     - update-ca-certificates
   script:
-    - /app/staging.sh rke-int
+    - bash ${CI_PROJECT_DIR}/staging.sh -c ${CI_PROJECT_DIR}/config.yaml rke-int
   rules:
     - if: $CI_COMMIT_BRANCH == "main"
       when: manual
@@ -138,7 +156,7 @@ stage-test-to-int:
     paths:
       - images/
     when: always
-    expire_in: 1 day
+    expire_in: 40 days
 
 stage-int-to-prod:
   stage: stage-int-to-prod
@@ -149,7 +167,7 @@ stage-int-to-prod:
     - echo "${REGISTRY_CA_CERT}" >> /etc/pki/trust/anchors/registry01.suse.crt
     - update-ca-certificates
   script:
-    - /app/staging.sh rke-prod
+    - bash ${CI_PROJECT_DIR}/staging.sh -c ${CI_PROJECT_DIR}/config.yaml rke-prod
   rules:
     - if: $CI_COMMIT_BRANCH == "main"
       when: manual
@@ -158,4 +176,4 @@ stage-int-to-prod:
     paths:
       - images/
     when: always
-    expire_in: 1 day
+    expire_in: 40 days

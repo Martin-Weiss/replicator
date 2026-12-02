@@ -8,19 +8,21 @@ set -euo pipefail
 CONFIG_FILE="config.yaml"
 CHARTS_FILE="charts.yaml"
 LOG_FILE="helm_replicator.log"
+IMAGE_DIR="${CI_PROJECT_DIR:-$(pwd)}/images"
 
 usage() {
-    echo "Usage: $0 [-c <config.yaml>] [-f <charts.yaml>]"
+    echo "Usage: $0 [-c <config.yaml>] [-f <charts.yaml>] [-i <images_dir>]"
     echo ""
     echo "Example:"
-    echo "  $0 -c config.yaml -f charts.yaml"
+    echo "  $0 -c config.yaml -f charts.yaml -i images"
     exit 1
 }
 
-while getopts "c:f:h" opt; do
+while getopts "c:f:i:h" opt; do
     case ${opt} in
         c ) CONFIG_FILE=$OPTARG ;;
         f ) CHARTS_FILE=$OPTARG ;;
+        i ) IMAGE_DIR=$OPTARG ;;
         h ) usage ;;
         * ) usage ;;
     esac
@@ -60,6 +62,9 @@ export HELM_CONFIG_HOME=$(mktemp -d)
 export HELM_DATA_HOME=$(mktemp -d)
 export REGCTL_CONF_DIR=$(mktemp -d)
 CHART_DOWNLOAD_DIR=$(mktemp -d)
+mkdir -p "$IMAGE_DIR"
+IMAGE_DIR="$(cd "$IMAGE_DIR" && pwd)"
+log "Saving extracted image lists to: $IMAGE_DIR"
 trap 'rm -rf "$HELM_CACHE_HOME" "$HELM_CONFIG_HOME" "$HELM_DATA_HOME" "$REGCTL_CONF_DIR" "$CHART_DOWNLOAD_DIR"' EXIT
 
 # Parse config.yaml for target_registry and credentials
@@ -176,13 +181,13 @@ for chart_line in "${CHARTS_LIST[@]}"; do
     # Pre-check if explicit version is already on target
     if [[ -n "$version" && -n "${TARGET_EXISTING["${name}:${version}"]:-}" ]]; then
         # Ensure we also have the images text file generated for the replicator
-        if [[ -f "/app/images/${name}-${version}-images.txt" ]]; then
+        if [[ -f "${IMAGE_DIR}/${name}-${version}-images.txt" ]]; then
             log "SKIP: Chart $name:$version already exists on target registry and images file present (pre-check)."
             SKIPPED_COUNT=$((SKIPPED_COUNT + 1))
             SKIPPED_CHARTS+=("$name:$version")
             continue
         else
-            log "INFO: Chart $name:$version exists on target, but /app/images/${name}-${version}-images.txt is missing. Pulling to extract images."
+            log "INFO: Chart $name:$version exists on target, but ${IMAGE_DIR}/${name}-${version}-images.txt is missing. Pulling to extract images."
         fi
     fi
     
@@ -242,8 +247,7 @@ for chart_line in "${CHARTS_LIST[@]}"; do
         fi
 
         # --- IMAGE EXTRACTION LOGIC ---
-        IMAGE_TXT_FILE="/app/images/${name}-${ACTUAL_VERSION}-images.txt"
-        mkdir -p /app/images
+        IMAGE_TXT_FILE="${IMAGE_DIR}/${name}-${ACTUAL_VERSION}-images.txt"
         
         log "Extracting images from $name to ${name}-${ACTUAL_VERSION}-images.txt"
         
@@ -397,5 +401,10 @@ if [[ ${#FAILED_CHARTS[@]} -gt 0 ]]; then
         log "  - $chart"
     done
 fi
+
+log "Files currently in $IMAGE_DIR:"
+ls -1 "$IMAGE_DIR" | while read -r f; do
+    log "  - $f"
+done
 
 log "Detailed execution log: $LOG_FILE"
