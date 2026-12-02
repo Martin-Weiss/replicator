@@ -290,32 +290,31 @@ done < "$SOURCE_TAGS_FILE"
 MISSING_COUNT=${#MISSING_IMAGES[@]}
 if [[ $MISSING_COUNT -eq 0 ]]; then
     log "All $TOTAL_SOURCES images are already present in the '$TARGET_STAGE' stage. Nothing to promote."
-    exit 0
+else
+    log "Starting concurrent promotion of $MISSING_COUNT images ($PARALLEL_JOBS at a time)..."
+
+    export REGCTL_CONF_DIR PLATFORM_ARGS LOG_FILE SUCCESS_FILE FAILED_FILE
+
+    xargs -P "$PARALLEL_JOBS" -n 1 bash -c '
+        set -o pipefail
+        INPUT="$1"
+        SRC="${INPUT%|*}"
+        TARGET_IMAGE="${INPUT#*|}"
+        
+        ts=$(date "+%Y-%m-%d %H:%M:%S")
+        echo "[$ts] PROMOTING: $SRC -> $TARGET_IMAGE" | tee -a "$LOG_FILE"
+        
+        if HOME="$REGCTL_CONF_DIR" regctl image copy $PLATFORM_ARGS --digest-tags "$SRC" "$TARGET_IMAGE" 2>&1 | tee -a "$LOG_FILE"; then
+            ts=$(date "+%Y-%m-%d %H:%M:%S")
+            echo "[$ts] SUCCESS: Promoted to $TARGET_IMAGE" | tee -a "$LOG_FILE"
+            echo "$SRC -> $TARGET_IMAGE" >> "$SUCCESS_FILE"
+        else
+            ts=$(date "+%Y-%m-%d %H:%M:%S")
+            echo "[$ts] FAILED: Could not promote to $TARGET_IMAGE" | tee -a "$LOG_FILE"
+            echo "$SRC -> $TARGET_IMAGE" >> "$FAILED_FILE"
+        fi
+    ' _ < "$JOBS_FILE"
 fi
-
-log "Starting concurrent promotion of $MISSING_COUNT images ($PARALLEL_JOBS at a time)..."
-
-export REGCTL_CONF_DIR PLATFORM_ARGS LOG_FILE SUCCESS_FILE FAILED_FILE
-
-xargs -P "$PARALLEL_JOBS" -n 1 bash -c '
-    set -o pipefail
-    INPUT="$1"
-    SRC="${INPUT%|*}"
-    TARGET_IMAGE="${INPUT#*|}"
-    
-    ts=$(date "+%Y-%m-%d %H:%M:%S")
-    echo "[$ts] PROMOTING: $SRC -> $TARGET_IMAGE" | tee -a "$LOG_FILE"
-    
-    if HOME="$REGCTL_CONF_DIR" regctl image copy $PLATFORM_ARGS --digest-tags "$SRC" "$TARGET_IMAGE" 2>&1 | tee -a "$LOG_FILE"; then
-        ts=$(date "+%Y-%m-%d %H:%M:%S")
-        echo "[$ts] SUCCESS: Promoted to $TARGET_IMAGE" | tee -a "$LOG_FILE"
-        echo "$SRC -> $TARGET_IMAGE" >> "$SUCCESS_FILE"
-    else
-        ts=$(date "+%Y-%m-%d %H:%M:%S")
-        echo "[$ts] FAILED: Could not promote to $TARGET_IMAGE" | tee -a "$LOG_FILE"
-        echo "$SRC -> $TARGET_IMAGE" >> "$FAILED_FILE"
-    fi
-' _ < "$JOBS_FILE"
 
 SUCCESS_COUNT=$(wc -l < "$SUCCESS_FILE" | awk '{print $1}')
 FAILED_COUNT=$(wc -l < "$FAILED_FILE" | awk '{print $1}')
@@ -328,3 +327,53 @@ log "Failed to Promote: $FAILED_COUNT"
 log "Detailed execution log: $LOG_FILE"
 log "Success log: $SUCCESS_FILE"
 log "Failed log: $FAILED_FILE"
+
+# Output list of detected source registries
+log "--- Source Registries Detected ---"
+for reg in $EXTERNAL_REGISTRIES; do
+    log "  - $reg"
+done
+
+# Generate and display example RKE2 registries.yaml for this stage
+REGISTRIES_EXAMPLE_FILE="registries-${TARGET_STAGE}.yaml.example"
+cat <<EOF > "$REGISTRIES_EXAMPLE_FILE"
+# /etc/rancher/rke2/registries.yaml
+# Place this file on each RKE2 node in the '${TARGET_STAGE}' environment to pull images
+# from '${TARGET_REGISTRY}' under the '${TARGET_STAGE}' stage prefix.
+
+mirrors:
+EOF
+
+for reg in $EXTERNAL_REGISTRIES; do
+    if [[ "$reg" == "docker.io" ]]; then
+        cat <<EOF >> "$REGISTRIES_EXAMPLE_FILE"
+  "$reg":
+    endpoint:
+      - "https://${TARGET_REGISTRY}/v2/"
+    rewrite:
+      "^(?:library|)(.*)": "${TARGET_STAGE}/${reg}/\$1"
+EOF
+    else
+        cat <<EOF >> "$REGISTRIES_EXAMPLE_FILE"
+  "$reg":
+    endpoint:
+      - "https://${TARGET_REGISTRY}"
+    rewrite:
+      "^(.*)$": "${TARGET_STAGE}/${reg}/\$1"
+EOF
+    fi
+done
+
+cat <<EOF >> "$REGISTRIES_EXAMPLE_FILE"
+configs:
+  "${TARGET_REGISTRY}":
+    # auth:
+    #   username: "your-username"
+    #   password: "your-password"
+    tls:
+      # ca_file: "/etc/rancher/rke2/registry-ca.pem"
+      insecure_skip_verify: false
+EOF
+
+log "--- Example RKE2 Registries Configuration for '${TARGET_STAGE}' (saved to $REGISTRIES_EXAMPLE_FILE) ---"
+cat "$REGISTRIES_EXAMPLE_FILE" | tee -a "$LOG_FILE"

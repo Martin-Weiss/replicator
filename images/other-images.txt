@@ -1,0 +1,2 @@
+registry.suse.com/bci/bci-base:16.1-17.3
+registry.suse.com/bci/bci-base:16.1

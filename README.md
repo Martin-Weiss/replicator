@@ -16,6 +16,10 @@ All container synchronization uses the standalone `regctl` CLI to stream layers 
 
 ## Configuration (`config.yaml`)
 
+> **Network Requirements**: The execution environment (whether running scripts directly on the host, inside Podman containers, or via GitLab Runners) must have network access to both the external source registries and repositories (e.g., Docker Hub, GitHub, Quay, `dp.apps.rancher.io`, and external Helm repositories) as well as the internal target registry.
+
+> **Proxy Configuration**: In environments utilizing an outbound HTTP/HTTPS proxy, the host system must be configured with standard proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY`). Ensure the internal target registry hostname/IP is explicitly listed in `NO_PROXY` so traffic to the destination registry bypasses the proxy. For container-based scenarios (e.g., Podman convenience scripts or GitLab Runner pods), proxy environment variables must be injected into the running containers (e.g., passing `-e HTTP_PROXY -e HTTPS_PROXY -e NO_PROXY` to `podman run` or configuring runner environment settings).
+
 All scripts read settings from `config.yaml`. Copy `config.yaml.example` to `config.yaml` to configure your environment:
 
 ```yaml
@@ -67,7 +71,31 @@ harvester_versions: "v1.4.0"
 
 ---
 
+## Target Registry Prerequisites
+
+Depending on your target registry platform (such as Harbor, Quay, or GitLab Container Registry), projects or top-level namespaces often do not auto-create and must be created before running replication:
+
+- **`helm`**: Required by `replicate-helm.sh` to store OCI Helm chart artifacts (`oci://<target-registry>/helm`).
+- **Source Registry FQDNs**: Required by `replicator.sh` to mirror source repositories under their source registry names (e.g., `docker.io`, `registry.suse.com`, `registry.rancher.com`, `quay.io`, `dp.apps.rancher.io`).
+- **Stage Namespaces**: Required by `staging.sh` for each stage defined in `config.yaml` (e.g., `rke-test`, `rke-int`, `rke-prod`).
+
+Ensure the service account user configured in `config.yaml` has push/write permissions on each of these projects/namespaces.
+
+---
+
 ## Getting Started
+
+### 0. Install Host Tools (`install-tools.sh`)
+
+If executing scripts directly on the host rather than inside containers, install the required `regctl` and `helm` binaries using `install-tools.sh`. The script detects the operating system (`linux`/`darwin`) and CPU architecture (`amd64`/`arm64`), reads pinned versions from `config.yaml`, and installs them:
+
+```bash
+# Install to /usr/local/bin (uses sudo if needed)
+sudo ./install-tools.sh
+
+# Specify custom directory or version overrides
+./install-tools.sh -d ~/.local/bin -r v0.11.7 -m v4.3.2
+```
 
 ### 1. Build the Container
 
@@ -100,6 +128,25 @@ Use the wrapper script:
 ```
 
 Logs will be generated both locally on your screen and saved internally. If you need to redirect logs, you can do so normally (e.g., `./run-replicate.sh > out.log`).
+
+#### Custom / Manually Created Image Lists
+
+In addition to automatically fetched lists and Helm-derived image lists, you can manage custom image lists in your Git repository by adding `.txt` files directly inside the `images/` directory (for example, `images/other-images.txt`).
+
+Each file contains one image reference per line (empty lines and lines starting with `#` are ignored):
+
+```text
+docker.io/library/redis:7.2.4
+quay.io/argoproj/argocd:v2.10.4
+registry.k8s.io/ingress-nginx/controller:v1.10.0
+```
+
+*(Note: Since `images/` is ignored by default in `.gitignore`, use `git add -f images/other-images.txt` to track manual lists in Git).*
+
+Any `.txt` file placed in `images/` is automatically:
+- Replicated into `<target_registry>/<source-registry>/...` during `replicator.sh`
+- Scanned by `staging.sh` to identify source registries and promoted across stages (`rke-test` -> `rke-int` -> `rke-prod`)
+- Included in the generated `registries.yaml.example` mirror mappings for RKE2
 
 ### 4. Replicate Helm Charts
 

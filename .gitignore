@@ -1,2 +1,4 @@
 charts.yaml
 config.yaml
+*.log
+registries*.example

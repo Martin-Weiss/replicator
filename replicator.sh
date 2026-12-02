@@ -160,6 +160,7 @@ fi
 
 TOTAL_SOURCES=$(echo "$SOURCE_IMAGES" | wc -l | awk '{print $1}')
 log "Found $TOTAL_SOURCES unique images in input files."
+UNIQUE_SOURCE_REGISTRIES=$(echo "$SOURCE_IMAGES" | awk -F/ '{print $1}' | sort -u)
 
 declare -A SOURCE_TO_TARGET=()
 declare -A TARGET_REPOS=()
@@ -206,40 +207,39 @@ done
 MISSING_COUNT=${#MISSING_IMAGES[@]}
 if [[ $MISSING_COUNT -eq 0 ]]; then
     log "All $TOTAL_SOURCES images are already present on the target registry. Nothing to replicate."
-    exit 0
+else
+    log "Starting concurrent replication of $MISSING_COUNT missing images ($PARALLEL_JOBS at a time)..."
+
+    # Prepare the jobs file for xargs
+    for SRC in "${MISSING_IMAGES[@]}"; do
+        echo "$SRC|${SOURCE_TO_TARGET[$SRC]}" >> "$JOBS_FILE"
+    done
+
+    # Export variables needed by xargs subshell
+    export REGCTL_CONF_DIR PLATFORM_ARGS LOG_FILE SUCCESS_FILE FAILED_FILE
+
+    # Run copies in parallel processes using xargs
+    xargs -P "$PARALLEL_JOBS" -n 1 -I {} bash -c '
+        set -o pipefail
+        INPUT="{}"
+        SRC="${INPUT%|*}"
+        TARGET_IMAGE="${INPUT#*|}"
+        
+        ts=$(date "+%Y-%m-%d %H:%M:%S")
+        echo "[$ts] COPYING: $SRC -> $TARGET_IMAGE" | tee -a "$LOG_FILE"
+        
+        # Intentionally unquoted $PLATFORM_ARGS to expand into multiple parameters
+        if HOME="$REGCTL_CONF_DIR" regctl image copy $PLATFORM_ARGS --digest-tags "$SRC" "$TARGET_IMAGE" 2>&1 | tee -a "$LOG_FILE"; then
+            ts=$(date "+%Y-%m-%d %H:%M:%S")
+            echo "[$ts] SUCCESS: Replicated to $TARGET_IMAGE" | tee -a "$LOG_FILE"
+            echo "$SRC -> $TARGET_IMAGE" >> "$SUCCESS_FILE"
+        else
+            ts=$(date "+%Y-%m-%d %H:%M:%S")
+            echo "[$ts] FAILED: Could not replicate to $TARGET_IMAGE" | tee -a "$LOG_FILE"
+            echo "$SRC -> $TARGET_IMAGE" >> "$FAILED_FILE"
+        fi
+    ' < "$JOBS_FILE"
 fi
-
-log "Starting concurrent replication of $MISSING_COUNT missing images ($PARALLEL_JOBS at a time)..."
-
-# Prepare the jobs file for xargs
-for SRC in "${MISSING_IMAGES[@]}"; do
-    echo "$SRC|${SOURCE_TO_TARGET[$SRC]}" >> "$JOBS_FILE"
-done
-
-# Export variables needed by xargs subshell
-export REGCTL_CONF_DIR PLATFORM_ARGS LOG_FILE SUCCESS_FILE FAILED_FILE
-
-# Run copies in parallel processes using xargs
-xargs -P "$PARALLEL_JOBS" -n 1 -I {} bash -c '
-    set -o pipefail
-    INPUT="{}"
-    SRC="${INPUT%|*}"
-    TARGET_IMAGE="${INPUT#*|}"
-    
-    ts=$(date "+%Y-%m-%d %H:%M:%S")
-    echo "[$ts] COPYING: $SRC -> $TARGET_IMAGE" | tee -a "$LOG_FILE"
-    
-    # Intentionally unquoted $PLATFORM_ARGS to expand into multiple parameters
-    if HOME="$REGCTL_CONF_DIR" regctl image copy $PLATFORM_ARGS --digest-tags "$SRC" "$TARGET_IMAGE" 2>&1 | tee -a "$LOG_FILE"; then
-        ts=$(date "+%Y-%m-%d %H:%M:%S")
-        echo "[$ts] SUCCESS: Replicated to $TARGET_IMAGE" | tee -a "$LOG_FILE"
-        echo "$SRC -> $TARGET_IMAGE" >> "$SUCCESS_FILE"
-    else
-        ts=$(date "+%Y-%m-%d %H:%M:%S")
-        echo "[$ts] FAILED: Could not replicate to $TARGET_IMAGE" | tee -a "$LOG_FILE"
-        echo "$SRC -> $TARGET_IMAGE" >> "$FAILED_FILE"
-    fi
-' < "$JOBS_FILE"
 
 # Final Summary
 SUCCESS_COUNT=$(wc -l < "$SUCCESS_FILE" | awk '{print $1}')
@@ -253,3 +253,54 @@ log "Failed to Replicate: $FAILED_COUNT"
 log "Detailed execution log: $LOG_FILE"
 log "Success log: $SUCCESS_FILE"
 log "Failed log: $FAILED_FILE"
+
+# Output list of detected source registries
+log "--- Source Registries Detected ---"
+for reg in $UNIQUE_SOURCE_REGISTRIES; do
+    log "  - $reg"
+done
+
+# Generate and display example RKE2 registries.yaml
+REGISTRIES_EXAMPLE_FILE="registries.yaml.example"
+cat << 'EOF' > "$REGISTRIES_EXAMPLE_FILE"
+# /etc/rancher/rke2/registries.yaml
+# Place this file on each RKE2 node to pull images through the target registry mirror.
+# If using a staged environment (e.g., rke-test, rke-prod), prefix the rewrite destination:
+#   "^(.*)$": "<stage>/<registry>/$1"
+
+mirrors:
+EOF
+
+for reg in $UNIQUE_SOURCE_REGISTRIES; do
+    if [[ "$reg" == "docker.io" ]]; then
+        cat <<EOF >> "$REGISTRIES_EXAMPLE_FILE"
+  "$reg":
+    endpoint:
+      - "https://${TARGET_REGISTRY}/v2/"
+    rewrite:
+      "^(?:library|)(.*)": "${reg}/\$1"
+EOF
+    else
+        cat <<EOF >> "$REGISTRIES_EXAMPLE_FILE"
+  "$reg":
+    endpoint:
+      - "https://${TARGET_REGISTRY}"
+    rewrite:
+      "^(.*)$": "${reg}/\$1"
+EOF
+    fi
+done
+
+cat <<EOF >> "$REGISTRIES_EXAMPLE_FILE"
+configs:
+  "${TARGET_REGISTRY}":
+    # auth:
+    #   username: "your-username"
+    #   password: "your-password"
+    tls:
+      # ca_file: "/etc/rancher/rke2/registry-ca.pem"
+      insecure_skip_verify: false
+EOF
+
+log "--- Example RKE2 Registries Configuration (saved to $REGISTRIES_EXAMPLE_FILE) ---"
+cat "$REGISTRIES_EXAMPLE_FILE" | tee -a "$LOG_FILE"
