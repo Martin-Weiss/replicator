@@ -25,7 +25,7 @@ All scripts read settings from `config.yaml`. Copy `config.yaml.example` to `con
 ```yaml
 target_registry: "registry01.local"
 
-# Container image build settings (used by build.sh)
+# Container image build settings (used by 0-build.sh)
 image_name: "replicator:latest"
 base_image: "registry.suse.com/bci/bci-base:16.1"
 regctl_version: "v0.11.7"
@@ -102,7 +102,7 @@ sudo ./install-tools.sh
 We use a SUSE BCI-based image that bundles all dependencies along with the latest `regctl` statically. Use the provided build script:
 
 ```bash
-./build.sh
+./0-build.sh
 ```
 
 ### 2. Fetch the Image Lists
@@ -112,19 +112,39 @@ Fetch the starting text lists. By default, these lists are saved to the `images/
 We provide a convenience wrapper script:
 
 ```bash
-./run-fetch.sh
+./1-run-fetch.sh
 ```
 
 *(This automatically mounts the local directories and SSL certificates into the podman container and runs `fetch-image.txt.sh`)*
 
-### 3. Run Replicator
+### 3. Replicate Helm Charts
+
+The Helm replicator takes a list of charts configured in `charts.yaml`, downloads them (from either traditional HTTPS repos or OCI repos), and pushes the `.tgz` archives straight into your target registry under the `helm/` directory.
+
+Copy `charts.yaml.example` to `charts.yaml` and configure it:
+```yaml
+charts:
+  - name: rancher
+    repo: https://releases.rancher.com/server-charts/latest
+    version: 2.8.3
+  - name: mariadb
+    repo: oci://registry-1.docker.io/bitnamicharts
+    version: 19.0.1
+```
+
+Run the Helm replication wrapper:
+```bash
+./3-run-helm-replicate.sh
+```
+
+### 4. Run Replicator
 
 The replicator runs through any `.txt` lists found inside the `images/` directory, checks what tags are currently missing on the remote `target_registry`, and then replicates them using parallel jobs.
 
 Use the wrapper script:
 
 ```bash
-./run-replicate.sh
+./4-run-replicate.sh
 ```
 
 Logs will be generated both locally on your screen and saved internally. If you need to redirect logs, you can do so normally (e.g., `./run-replicate.sh > out.log`).
@@ -147,26 +167,6 @@ Any `.txt` file placed in `images/` is automatically:
 - Replicated into `<target_registry>/<source-registry>/...` during `replicator.sh`
 - Scanned by `staging.sh` to identify source registries and promoted across stages (`rke-test` -> `rke-int` -> `rke-prod`)
 - Included in the generated `registries.yaml.example` mirror mappings for RKE2
-
-### 4. Replicate Helm Charts
-
-The Helm replicator takes a list of charts configured in `charts.yaml`, downloads them (from either traditional HTTPS repos or OCI repos), and pushes the `.tgz` archives straight into your target registry under the `helm/` directory.
-
-Copy `charts.yaml.example` to `charts.yaml` and configure it:
-```yaml
-charts:
-  - name: rancher
-    repo: https://releases.rancher.com/server-charts/latest
-    version: 2.8.3
-  - name: mariadb
-    repo: oci://registry-1.docker.io/bitnamicharts
-    version: 19.0.1
-```
-
-Run the Helm replication wrapper:
-```bash
-./run-helm-replicate.sh
-```
 
 ### 5. Promotion / Staging
 
