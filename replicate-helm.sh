@@ -281,7 +281,8 @@ for chart_line in "${CHARTS_LIST[@]}"; do
                 }' "$tmp_extract/rendered.yaml" >> "$IMAGE_TXT_FILE" || true
                 
                 # Grab any full image strings from the rendered output (catches env vars, CRD values, etc)
-                grep -hoE '([a-zA-Z0-9.-]+(:[0-9]+)?/)?([a-zA-Z0-9._/-]+/)+[a-zA-Z0-9._/-]+:[a-zA-Z0-9._/-]+' "$tmp_extract/rendered.yaml" | grep -v 'http' >> "$IMAGE_TXT_FILE" || true
+                sed -E 's|https?://[^ "'\''`]+||g' "$tmp_extract/rendered.yaml" | \
+                    grep -hoE '([a-zA-Z0-9.-]+(:[0-9]+)?/)?([a-zA-Z0-9._-]+/)+[a-zA-Z0-9._-]+:[a-zA-Z0-9._-]+' >> "$IMAGE_TXT_FILE" || true
             fi
             rm -rf "$tmp_extract"
         fi
@@ -291,23 +292,30 @@ for chart_line in "${CHARTS_LIST[@]}"; do
             awk -v prime="${PRIME:-false}" '{
                 img = $0
                 gsub(/^[ \t]+|[ \t]+$/, "", img)
-                gsub(/^"|"$/, "", img)
+                gsub(/^["'\''`]+|["'\''`]+$/, "", img)
                 
                 if (img == "" || img ~ / / || img ~ /{{/ || img ~ /\$/) next
                 
+                # Clean up leading, trailing, and duplicate slashes
+                sub(/^\/+/, "", img)
+                sub(/\/+$/, "", img)
+                gsub(/\/+/, "/", img)
+                if (img == "") next
+
                 # Filter out obvious non-images
                 if (img !~ /\// && img !~ /:/) next
+                if (img ~ /https?:/ || img ~ /:\/\//) next # URLs or embedded protocol prefixes (e.g. http:svc)
                 if (img ~ /^kubernetes\.io\//) next # k8s labels (e.g. kubernetes.io/os:linux)
                 if (img ~ /^app\.kubernetes\.io\//) next # k8s app labels
                 if (img ~ /^helm\.sh\//) next # helm tracking labels
-                if (img ~ /^127\.0\.0\.1/ || img ~ /^localhost/) next
+                if (img ~ /^127\.0\.0\.1/ || img ~ /^localhost(:[0-9]+)?(\/|$)/) next
+                if (img ~ /\.svc(\.cluster\.local)?(:[0-9]+)?(\/|$)/) next # k8s service endpoints
+                if (img ~ /\.cluster\.local(:[0-9]+)?(\/|$)/) next
                 if (img ~ /my\.registry\.local/) next
                 if (img ~ /^test\// && img ~ /operator|kubectl/) next # dummy test images from comments/tests
-                if (img ~ /:\/\//) next # URLs (e.g. http://)
                 if (img ~ /-[a-zA-Z0-9]+:[0-9]{2,5}(\/|$)/) next # Matches internal k8s service endpoints (e.g. longhorn-backend:9500)
-                
-                # Fix accidental double slashes
-                gsub(/\/\//, "/", img)
+                if (img ~ /\/api\// || img ~ /\/reload$/) next # HTTP API endpoints
+                if (img ~ /:[0-9]{2,5}$/ && img !~ /\//) next # Pure host:port without image
                 
                 # Add docker.io if no registry hostname is present
                 if (img !~ /\//) {

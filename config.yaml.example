@@ -1,7 +1,7 @@
 target_registry: "registry01.suse"
 
 # Build and Container Variables
-image_name: "registry01.suse/replicator:16.1-17.3"
+image_name: "registry01.suse/custom/replicator:16.1-17.3"
 base_image: "registry.suse.com/bci/bci-base:16.1-17.3"
 regctl_version: "v0.11.7"
 helm_version: "v4.3.2"
