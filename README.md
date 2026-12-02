@@ -5,26 +5,38 @@ This project provides an automated, containerized solution to replicate, synchro
 ## Architecture Overview
 
 The toolset includes:
-1. **`fetch-image.txt.sh`**: Scrapes and downloads lists of required images from common distribution sources (e.g., K3s, RKE2, Rancher).
-2. **`replicator.sh`**: Synchronizes images from multiple source registries to your target registry based on the `.txt` lists.
-3. **`replicate-helm.sh`**: Copies Helm charts from external HTTPS or OCI repositories and pushes them directly to `oci://<target-registry>/helm`.
-4. **`staging.sh`**: Promotes artifacts from an initial registry location through multiple stages (e.g., `rke-test` -> `rke-int` -> `rke-prod`) based on your configuration.
+1. **`fetch-image.txt.sh`**: Downloads lists of required images for K3s, RKE2, Rancher, and Harvester. Supports standard community releases as well as Rancher Prime / Harvester Prime channels (with automatic registry rewriting and companion system-agent installer / upgrade image injection).
+2. **`replicate-helm.sh`**: Pulls Helm charts from external HTTPS and OCI repositories, pushes the chart `.tgz` archives directly to `oci://<target-registry>/helm`, and automatically extracts referenced container image dependencies into `images/<chart>-<version>-images.txt` for replication.
+3. **`replicator.sh`**: Scans the `images/` directory, checks which tags already exist on the target registry to avoid redundant transfers, and replicates missing images concurrently with `regctl`.
+4. **`staging.sh`**: Promotes artifacts across deployment tiers within the target registry (e.g., root -> `rke-test` -> `rke-int` -> `rke-prod`), leveraging concurrent repository and tag discovery.
 
-All scripts use the standalone `regctl` tool to directly map and stream layers without depending on local Docker or Podman daemons during runtime. The entire environment is containerized for seamless execution.
+All container synchronization uses the standalone `regctl` CLI to stream layers directly between registries without requiring a local Docker or Podman daemon during runtime. Podman convenience wrappers are provided for execution.
 
 ---
 
 ## Configuration (`config.yaml`)
 
-Both the replication and staging scripts depend on a central `config.yaml` file. Use the provided `config.yaml.example` as a template.
+All scripts read settings from `config.yaml`. Copy `config.yaml.example` to `config.yaml` to configure your environment:
 
 ```yaml
 target_registry: "registry01.local"
 
-# Control how many images replicate at the exact same time
+# Container image build settings (used by build.sh)
+image_name: "replicator:latest"
+base_image: "registry.suse.com/bci/bci-base:16.1"
+regctl_version: "v0.11.7"
+helm_version: "v4.3.2"
+
+# Concurrent worker count for image copying
 parallel_jobs: 4
 
+# Concurrent worker count for tag inspection (staging.sh)
+parallel_tag_jobs: 8
+
 # Stages for staging.sh (sequential promotion)
+# - Stage 1 promotes from target_registry/<ext-reg>/... to target_registry/rke-test/<ext-reg>/...
+# - Stage 2 promotes from rke-test to rke-int
+# - Stage 3 promotes from rke-int to rke-prod
 stages:
   - rke-test
   - rke-int
@@ -35,6 +47,7 @@ architectures:
   - linux/amd64
   - linux/arm64
 
+# Credentials for target and source registries
 credentials:
   - registry: "registry01.local"
     username: "myuser"
@@ -43,13 +56,13 @@ credentials:
     username: "stackstate+suse_internal"
     password: "..."
 
-# Variables dedicated to 'fetch-image.txt.sh'
+# Variables for 'fetch-image.txt.sh'
 prime: true
-rke2_versions: "v1.36.6+rke2r2"
-k3s_versions: "v1.36.6+k3s1"
-rancher_versions: "v2.15.4"
 harvesterprime: false
-harvester_versions: "v1.9.1"
+rke2_versions: "v1.32.2+rke2r1"
+k3s_versions: "v1.32.2+k3s1"
+rancher_versions: "v2.10.2"
+harvester_versions: "v1.4.0"
 ```
 
 ---
@@ -111,9 +124,15 @@ Run the Helm replication wrapper:
 ### 5. Promotion / Staging
 
 If you want to move images between environments inside the same server, use the staging wrapper script.
+The staging workflow promotes replicated images sequentially across deployment tiers within the target registry without re-downloading from external sources.
 
 If your config has:
+#### Promotion Pipeline Progression
+
+Given the following configuration in `config.yaml`:
 ```yaml
+parallel_tag_jobs: 8
+parallel_jobs: 4
 stages:
   - rke-test
   - rke-int
