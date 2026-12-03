@@ -4,6 +4,7 @@
 mkdir -p images
 
 CONFIG_FILE="config.yaml"
+LOG_FILE="fetch_run.log"
 
 while getopts "c:h" opt; do
     case ${opt} in
@@ -18,6 +19,15 @@ if [[ ! -f "$CONFIG_FILE" ]]; then
     echo "ERROR: Configuration file '$CONFIG_FILE' not found."
     exit 1
 fi
+
+> "$LOG_FILE"
+
+log() {
+    local msg="$1"
+    local ts
+    ts=$(date '+%Y-%m-%d %H:%M:%S')
+    echo "[$ts] $msg" | tee -a "$LOG_FILE"
+}
 
 AWK_SCRIPT='
 /^rke2_versions:/ { val=$0; sub(/^rke2_versions:[ \t]*/, "", val); gsub(/["\x27]/, "", val); print "RKE2_VERSIONS=\"" val "\"" }
@@ -38,22 +48,22 @@ download_list() {
     local url="$1"
     local dest="$2"
     if ! wget -q -N "$url" -O "$dest"; then
-        echo "ERROR: Failed to download from $url"
+        log "ERROR: Failed to download from $url"
         rm -f "$dest"
         exit 1
     fi
     if [[ ! -s "$dest" ]]; then
-        echo "ERROR: Downloaded file is empty or missing: $dest (URL: $url)"
+        log "ERROR: Downloaded file is empty or missing: $dest (URL: $url)"
         rm -f "$dest"
         exit 1
     fi
 }
 
-echo "Fetching image lists into 'images' directory..."
+log "Fetching image lists into 'images' directory..."
 
 # RKE2
 for RKE2_VERSION in $RKE2_VERSIONS; do
-    echo "Fetching RKE2 $RKE2_VERSION..."
+    log "Fetching RKE2 $RKE2_VERSION..."
     
     if [ "$PRIME" = "true" ]; then
         RKE2_VERSION_ENCODED="${RKE2_VERSION//+/%2B}"
@@ -77,7 +87,7 @@ done
 
 # K3S
 for K3S_VERSION in $K3S_VERSIONS; do
-    echo "Fetching K3S $K3S_VERSION..."
+    log "Fetching K3S $K3S_VERSION..."
     
     if [ "$PRIME" = "true" ]; then
         K3S_VERSION_ENCODED="${K3S_VERSION//+/%2B}"
@@ -101,7 +111,7 @@ done
 
 # Rancher
 for RANCHER_VERSION in $RANCHER_VERSIONS; do
-    echo "Fetching Rancher $RANCHER_VERSION..."
+    log "Fetching Rancher $RANCHER_VERSION..."
     if [ "$PRIME" = "true" ]; then
         download_list "https://prime.ribs.rancher.io/rancher/$RANCHER_VERSION/rancher-images.txt" "images/rancher-images-$RANCHER_VERSION.txt"
         sed -i.bak "s#^#registry.rancher.com/#g" images/rancher-images-$RANCHER_VERSION.txt
@@ -114,7 +124,7 @@ done
 
 # Harvester
 for HARVESTER_VERSION in $HARVESTER_VERSIONS; do
-    echo "Fetching Harvester $HARVESTER_VERSION..."
+    log "Fetching Harvester $HARVESTER_VERSION..."
     
     if [ "$HARVESTERPRIME" = "true" ]; then
         HARVESTER_VERSION_ENCODED="${HARVESTER_VERSION//+/%2B}"
@@ -128,4 +138,4 @@ for HARVESTER_VERSION in $HARVESTER_VERSIONS; do
     rm -f images/harvester-$HARVESTER_VERSION.txt.bak 
 
 done
-echo "Fetch complete! Images are stored in the 'images' directory."
+log "Fetch complete! Images are stored in the 'images' directory."
