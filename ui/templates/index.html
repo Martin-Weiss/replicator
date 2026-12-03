@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>OCI Artifact Replicator UI</title>
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/js-yaml/4.1.0/js-yaml.min.js"></script>
+    <style>
+        body { font-family: sans-serif; margin: 0; padding: 20px; background: #2c2f33; color: #eee; }
+        .container { max-width: 1200px; margin: 0 auto; background: #36393f; padding: 20px; border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.3); }
+        h2, h3 { margin-top: 0; color: #fff; }
+        .tabs { display: flex; gap: 10px; margin-bottom: 20px; border-bottom: 2px solid #555; padding-bottom: 10px; }
+        .tabs button { padding: 10px 20px; border: none; background: #4f545c; color: #fff; cursor: pointer; border-radius: 4px; font-weight: bold; }
+        .tabs button.active { background: #7289da; }
+        textarea { width: 100%; height: 65vh; font-family: monospace; padding: 10px; border: 1px solid #555; border-radius: 4px; background: #202225; color: #ddd; box-sizing: border-box; }
+        .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; max-height: 65vh; overflow-y: auto; padding-right: 10px; }
+        .form-group { background: #2f3136; padding: 15px; border-radius: 4px; border: 1px solid #444; }
+        .form-group label { display: block; font-weight: bold; margin-bottom: 8px; color: #bbb; }
+        .form-group input[type="text"], .form-group input[type="number"], .form-group input[type="password"] { width: 100%; padding: 8px; border: 1px solid #555; border-radius: 4px; background: #40444b; color: #eee; box-sizing: border-box; }
+        .form-group input[type="checkbox"] { margin-right: 10px; transform: scale(1.2); }
+        .list-item { display: flex; gap: 10px; margin-bottom: 10px; align-items: center; }
+        .btn { padding: 8px 12px; background: #7289da; color: white; border: none; border-radius: 4px; cursor: pointer; font-weight: bold; }
+        .btn:hover { background: #677bc4; }
+        .btn-danger { background: #ed4245; }
+        .btn-danger:hover { background: #c03537; }
+        .btn-success { background: #3ba55c; }
+        .btn-success:hover { background: #2d7d46; }
+        .btn:disabled { background: #4f545c; color: #aaa; cursor: not-allowed; }
+        .header-actions { display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px; }
+        .log-viewer { background: #1e1e1e; color: #00ff00; font-family: monospace; padding: 15px; height: 50vh; overflow-y: auto; border-radius: 4px; white-space: pre-wrap; border: 1px solid #000; }
+        .controls { display: flex; gap: 10px; margin-bottom: 15px; flex-wrap: wrap; background: #2f3136; padding: 15px; border-radius: 4px; }
+        .warning { background: #faa61a; color: #000; padding: 10px; border-radius: 4px; margin-bottom: 15px; font-weight: bold; }
+        [v-cloak] { display: none; }
+    </style>
+</head>
+<body>
+    {% raw %}
+    <div id="app" class="container" v-cloak>
+        <h2>OCI Artifact Replicator UI</h2>
+        
+        <div class="tabs">
+            <button @click="currentTab = 'config'" :class="{active: currentTab === 'config'}">Configuration</button>
+            <button @click="currentTab = 'charts'" :class="{active: currentTab === 'charts'}">Charts</button>
+            <button @click="currentTab = 'runner'" :class="{active: currentTab === 'runner'}">Runner & Logs</button>
+        </div>
+
+        <!-- Config Tab -->
+        <div v-show="currentTab === 'config'">
+            <div class="header-actions">
+                <h3>config.yaml</h3>
+                <div>
+                    <button class="btn" @click="toggleConfigMode">Toggle {{ configMode === 'form' ? 'Raw Editor' : 'Form Editor' }}</button>
+                    <button class="btn btn-success" @click="saveConfig">Save Config</button>
+                </div>
+            </div>
+            <div class="warning" v-if="configMode === 'form'">Note: Saving via the Form view will reformat the YAML and remove comments. Switch to the Raw view to preserve existing comments.</div>
+            
+            <div v-if="configMode === 'raw'">
+                <textarea v-model="rawConfig"></textarea>
+            </div>
+            <div v-else class="form-grid">
+                <!-- General -->
+                <div class="form-group">
+                    <label>Target Registry</label>
+                    <input type="text" v-model="parsedConfig.target_registry">
+                </div>
+                <div class="form-group">
+                    <label>Flags</label>
+                    <label><input type="checkbox" v-model="parsedConfig.prime"> Prime</label>
+                    <label><input type="checkbox" v-model="parsedConfig.harvesterprime"> Harvester Prime</label>
+                </div>
+                <!-- Job Execution -->
+                <div class="form-group">
+                    <label>Parallel Jobs (Replication)</label>
+                    <input type="number" v-model.number="parsedConfig.parallel_jobs">
+                </div>
+                <div class="form-group">
+                    <label>Parallel Tag Jobs (Staging)</label>
+                    <input type="number" v-model.number="parsedConfig.parallel_tag_jobs">
+                </div>
+                <!-- Versions -->
+                <div class="form-group" style="grid-column: span 2;">
+                    <label>Versions to Fetch</label>
+                    <div class="list-item"><label style="width: 150px; margin: 0;">RKE2:</label> <input type="text" v-model="parsedConfig.rke2_versions" style="flex:1"></div>
+                    <div class="list-item"><label style="width: 150px; margin: 0;">K3s:</label> <input type="text" v-model="parsedConfig.k3s_versions" style="flex:1"></div>
+                    <div class="list-item"><label style="width: 150px; margin: 0;">Rancher:</label> <input type="text" v-model="parsedConfig.rancher_versions" style="flex:1"></div>
+                    <div class="list-item"><label style="width: 150px; margin: 0;">Harvester:</label> <input type="text" v-model="parsedConfig.harvester_versions" style="flex:1"></div>
+                </div>
+                <!-- Container Details -->
+                <div class="form-group" style="grid-column: span 2;">
+                    <label>Container Build Settings</label>
+                    <div class="list-item"><label style="width: 120px; margin: 0;">Image Name:</label> <input type="text" v-model="parsedConfig.image_name" style="flex:1"></div>
+                    <div class="list-item"><label style="width: 120px; margin: 0;">Base Image:</label> <input type="text" v-model="parsedConfig.base_image" style="flex:1"></div>
+                    <div class="list-item"><label style="width: 120px; margin: 0;">Regctl Version:</label> <input type="text" v-model="parsedConfig.regctl_version" style="flex:1"></div>
+                    <div class="list-item"><label style="width: 120px; margin: 0;">Helm Version:</label> <input type="text" v-model="parsedConfig.helm_version" style="flex:1"></div>
+                </div>
+                <!-- Dynamic Lists -->
+                <div class="form-group">
+                    <label>Stages (Sequential Promotion)</label>
+                    <div v-for="(st, idx) in parsedConfig.stages" :key="'st'+idx" class="list-item">
+                        <input type="text" v-model="parsedConfig.stages[idx]" style="flex:1">
+                        <button class="btn btn-danger" @click="parsedConfig.stages.splice(idx, 1)">X</button>
+                    </div>
+                    <button class="btn" @click="parsedConfig.stages.push('')">+ Add Stage</button>
+                </div>
+                <div class="form-group">
+                    <label>Architectures Filter</label>
+                    <div v-for="(ar, idx) in parsedConfig.architectures" :key="'ar'+idx" class="list-item">
+                        <input type="text" v-model="parsedConfig.architectures[idx]" style="flex:1">
+                        <button class="btn btn-danger" @click="parsedConfig.architectures.splice(idx, 1)">X</button>
+                    </div>
+                    <button class="btn" @click="parsedConfig.architectures.push('')">+ Add Architecture</button>
+                </div>
+                <!-- Credentials -->
+                <div class="form-group" style="grid-column: span 2;">
+                    <label>Credentials</label>
+                    <div v-for="(cred, idx) in parsedConfig.credentials" :key="'cred'+idx" class="list-item">
+                        <input type="text" v-model="cred.registry" placeholder="Registry (e.g. docker.io)" style="flex:1">
+                        <input type="text" v-model="cred.username" placeholder="Username" style="flex:1">
+                        <input type="password" v-model="cred.password" placeholder="Password" style="flex:1">
+                        <button class="btn btn-danger" @click="parsedConfig.credentials.splice(idx, 1)">X</button>
+                    </div>
+                    <button class="btn" @click="parsedConfig.credentials.push({registry:'', username:'', password:''})">+ Add Credential</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Charts Tab -->
+        <div v-show="currentTab === 'charts'">
+            <div class="header-actions">
+                <h3>charts.yaml</h3>
+                <div>
+                    <button class="btn" @click="toggleChartsMode">Toggle {{ chartsMode === 'form' ? 'Raw Editor' : 'Form Editor' }}</button>
+                    <button class="btn btn-success" @click="saveCharts">Save Charts</button>
+                </div>
+            </div>
+            <div class="warning" v-if="chartsMode === 'form'">Note: Saving via the Form view will reformat the YAML and remove comments.</div>
+            
+            <div v-if="chartsMode === 'raw'">
+                <textarea v-model="rawCharts"></textarea>
+            </div>
+            <div v-else class="form-grid" style="display: block;">
+                <div class="form-group">
+                    <label>Helm Charts to Replicate</label>
+                    <div v-for="(chart, idx) in parsedCharts.charts" :key="'chart'+idx" class="list-item">
+                        <input type="text" v-model="chart.name" placeholder="Chart Name" style="flex:1">
+                        <input type="text" v-model="chart.repo" placeholder="Repo URL (https://... or oci://...)" style="flex:2">
+                        <input type="text" v-model="chart.version" placeholder="Version (Leave empty for latest)" style="flex:1">
+                        <button class="btn btn-danger" @click="parsedCharts.charts.splice(idx, 1)">X</button>
+                    </div>
+                    <button class="btn" @click="parsedCharts.charts.push({name:'', repo:'', version:''})">+ Add Chart</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Runner & Logs Tab -->
+        <div v-show="currentTab === 'runner'">
+            <div class="controls">
+                <button class="btn" :disabled="jobStatus.fetch === 'running'" @click="runJob('fetch')">{{ jobStatus.fetch === 'running' ? 'Running Fetch...' : 'Run Fetch' }}</button>
+                <button class="btn" :disabled="jobStatus.helm === 'running'" @click="runJob('helm')">{{ jobStatus.helm === 'running' ? 'Running Helm...' : 'Run Helm' }}</button>
+                <button class="btn" :disabled="jobStatus.replicate === 'running'" @click="runJob('replicate')">{{ jobStatus.replicate === 'running' ? 'Running Replicator...' : 'Run Replicator' }}</button>
+                <span style="display: flex; gap: 5px; align-items: center; border-left: 1px solid #555; padding-left: 10px; margin-left: 5px;">
+                    <select v-model="stageName" :disabled="jobStatus.stage === 'running' || !parsedConfig.stages || parsedConfig.stages.length === 0" style="padding: 8px; border-radius: 4px; border: 1px solid #555; background: #40444b; color: #eee;">
+                        <option disabled value="">Select Target Stage</option>
+                        <option v-for="st in parsedConfig.stages" :key="st" :value="st">{{ st }}</option>
+                    </select>
+                    <button class="btn" :disabled="jobStatus.stage === 'running'" @click="runStage">{{ jobStatus.stage === 'running' ? 'Running Stage...' : 'Run Stage' }}</button>
+                </span>
+            </div>
+            <div class="form-group" style="padding: 0; background: transparent; border: none;">
+                <h3 style="display: flex; justify-content: space-between; align-items: center;">
+                    Logs Viewer
+                    <span style="display: flex; gap: 10px;">
+                        <button class="btn" @click="refreshLog">Refresh Logs</button>
+                        <button class="btn btn-danger" @click="deleteLog">Clear All Logs</button>
+                    </span>
+                </h3>
+                <div id="logViewer" class="log-viewer">{{ logs }}</div>
+            </div>
+        </div>
+    </div>
+    {% endraw %}
+
+    <script>
+        const { createApp, ref, onMounted } = Vue;
+
+        createApp({
+            setup() {
+                const currentTab = ref('config');
+                const configMode = ref('form');
+                const chartsMode = ref('form');
+                
+                const rawConfig = ref('');
+                const rawCharts = ref('');
+                const parsedConfig = ref({});
+                const parsedCharts = ref({ charts: [] });
+                const jobStatus = ref({});
+                
+                const logs = ref('Loading logs...');
+                const stageName = ref('');
+
+                const initDefaults = () => {
+                    if (!parsedConfig.value) parsedConfig.value = {};
+                    if (!parsedConfig.value.stages) parsedConfig.value.stages = [];
+                    if (!parsedConfig.value.architectures) parsedConfig.value.architectures = [];
+                    if (!parsedConfig.value.credentials) parsedConfig.value.credentials = [];
+                    if (!parsedCharts.value) parsedCharts.value = { charts: [] };
+                    if (!parsedCharts.value.charts) parsedCharts.value.charts = [];
+                };
+
+                const loadData = async () => {
+                    const [cfgRes, chRes] = await Promise.all([ fetch('/api/config'), fetch('/api/charts') ]);
+                    const cfgData = await cfgRes.json();
+                    const chData = await chRes.json();
+                    
+                    rawConfig.value = cfgData.config;
+                    rawCharts.value = chData.charts;
+                    
+                    try { parsedConfig.value = jsyaml.load(rawConfig.value) || {}; } catch(e) {}
+                    try { parsedCharts.value = jsyaml.load(rawCharts.value) || { charts: [] }; } catch(e) {}
+                    initDefaults();
+                };
+
+                const toggleConfigMode = () => {
+                    if (configMode.value === 'form') {
+                        rawConfig.value = jsyaml.dump(parsedConfig.value);
+                        configMode.value = 'raw';
+                    } else {
+                        try { parsedConfig.value = jsyaml.load(rawConfig.value) || {}; initDefaults(); } 
+                        catch(e) { return alert('Invalid YAML! Cannot switch to form mode.'); }
+                        configMode.value = 'form';
+                    }
+                };
+
+                const toggleChartsMode = () => {
+                    if (chartsMode.value === 'form') {
+                        rawCharts.value = jsyaml.dump(parsedCharts.value);
+                        chartsMode.value = 'raw';
+                    } else {
+                        try { parsedCharts.value = jsyaml.load(rawCharts.value) || { charts: [] }; initDefaults(); } 
+                        catch(e) { return alert('Invalid YAML! Cannot switch to form mode.'); }
+                        chartsMode.value = 'form';
+                    }
+                };
+
+                const saveConfig = async () => {
+                    if (configMode.value === 'form') rawConfig.value = jsyaml.dump(parsedConfig.value);
+                    await fetch('/api/config', {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ config: rawConfig.value })
+                    });
+                    alert('Configuration saved successfully!');
+                };
+
+                const saveCharts = async () => {
+                    if (chartsMode.value === 'form') rawCharts.value = jsyaml.dump(parsedCharts.value);
+                    await fetch('/api/charts', {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ charts: rawCharts.value })
+                    });
+                    alert('Charts saved successfully!');
+                };
+
+                const runJob = async (job) => {
+                    if (jobStatus.value[job] === 'running') return;
+                    await fetch('/api/run/' + job, { method: 'POST' });
+                    checkStatus();
+                };
+
+                const runStage = async () => {
+                    if (!stageName.value) return alert('Please select a target stage first.');
+                    if (jobStatus.value.stage === 'running') return;
+                    await fetch('/api/run/stage', {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ stage: stageName.value })
+                    });
+                    checkStatus();
+                };
+
+                const refreshLog = async () => {
+                    const res = await fetch('/api/logs/all');
+                    const data = await res.json();
+                    logs.value = data.log || "No content found.";
+                    setTimeout(() => {
+                        const viewer = document.getElementById('logViewer');
+                        if(viewer) viewer.scrollTop = viewer.scrollHeight;
+                    }, 50);
+                };
+
+                const deleteLog = async () => {
+                    if (!confirm(`Are you sure you want to clear all logs?`)) return;
+                    const res = await fetch('/api/logs/all', { method: 'DELETE' });
+                    if (res.ok) {
+                        refreshLog();
+                    } else {
+                        alert('Failed to delete the log file.');
+                    }
+                };
+
+                const checkStatus = async () => {
+                    try {
+                        const res = await fetch('/api/status');
+                        jobStatus.value = await res.json();
+                    } catch (e) {}
+                };
+
+                onMounted(() => {
+                    loadData(); refreshLog(); checkStatus();
+                    setInterval(checkStatus, 2000);
+                });
+
+                return {
+                    currentTab, configMode, chartsMode, rawConfig, rawCharts, parsedConfig, parsedCharts, jobStatus, logs, stageName,
+                    toggleConfigMode, toggleChartsMode, saveConfig, saveCharts, runJob, runStage, refreshLog, deleteLog
+                };
+            }
+        }
+        ).mount('#app');
+    </script>
+</body>
+</html>

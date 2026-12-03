@@ -1,0 +1,18 @@
+replicaCount: 1
+
+image:
+  repository: replicator:latest-ui
+  pullPolicy: IfNotPresent
+
+auth:
+  username: "admin"
+  password: "admin_password"
+
+service:
+  type: ClusterIP
+  port: 80
+
+persistence:
+  enabled: true
+  size: 5Gi
+  storageClassName: ""

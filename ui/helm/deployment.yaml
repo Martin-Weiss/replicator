@@ -1,0 +1,40 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-ui
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      app: replicator-ui
+  template:
+    metadata:
+      labels:
+        app: replicator-ui
+    spec:
+      containers:
+        - name: ui
+          image: "{{ .Values.image.repository }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - containerPort: 5000
+          env:
+            - name: AUTH_USER
+              value: {{ .Values.auth.username | quote }}
+            - name: AUTH_PASS
+              value: {{ .Values.auth.password | quote }}
+            - name: DATA_DIR
+              value: "/data"
+            - name: EXEC_DIR
+              value: "/app"
+          volumeMounts:
+            - name: data-volume
+              mountPath: /data
+      volumes:
+        - name: data-volume
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ .Release.Name }}-ui-pvc
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
