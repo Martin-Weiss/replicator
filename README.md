@@ -9,6 +9,7 @@ The toolset includes:
 2. **`replicate-helm.sh`**: Pulls Helm charts from external HTTPS and OCI repositories, pushes the chart `.tgz` archives directly to `oci://<target-registry>/helm`, and automatically extracts referenced container image dependencies into `images/<chart>-<version>-images.txt` for replication.
 3. **`replicator.sh`**: Scans the `images/` directory, checks which tags already exist on the target registry to avoid redundant transfers, and replicates missing images concurrently with `regctl`.
 4. **`staging.sh`**: Promotes artifacts across deployment tiers within the target registry (e.g., root -> `rke-test` -> `rke-int` -> `rke-prod`), leveraging concurrent repository and tag discovery.
+5. **Replicator UI**: A web-based companion (`5-run-ui.sh`) that wraps the underlying scripts, providing a visual way to manage configuration, execute replication workflows, and monitor progress.
 
 All container synchronization uses the standalone `regctl` CLI to stream layers directly between registries without requiring a local Docker or Podman daemon during runtime. Podman convenience wrappers are provided for execution.
 
@@ -199,3 +200,67 @@ You must explicitly ask the script to promote the images to a target stage.
 ```
 
 All targets verify existence before copying, ensuring high-speed incremental updates without wasting bandwidth.
+
+### 6. Replicator UI (Web Interface)
+
+The toolset includes a lightweight, web-based companion UI that wraps the underlying configuration and execution scripts.
+
+To start the UI locally (requires Python 3):
+
+```bash
+./5-run-ui.sh
+```
+
+Then navigate to `http://localhost:5000` in your browser.
+
+#### UI Previews
+
+**Configuration Tab**
+Provides a form-based and raw YAML editor for your `config.yaml` settings.
+
+```text
+======================================================================
+                      OCI Artifact Replicator UI
+======================================================================
+ [ Configuration ]   Charts     Runner & Logs 
+----------------------------------------------------------------------
+ config.yaml                             [ Toggle Raw Editor ] [ Save ]
+ 
+ Target Registry 
+ [ registry01.local                                                  ]
+ 
+ Flags
+ [x] Prime   [ ] Harvester Prime
+ 
+ Parallel Jobs (Replication)       Parallel Tag Jobs (Staging)
+ [ 4 ]                             [ 8 ]
+
+ Versions to Fetch
+ RKE2:        [ v1.32.2+rke2r1                                       ]
+ K3s:         [ v1.32.2+k3s1                                         ]
+ Rancher:     [ v2.10.2                                              ]
+ Harvester:   [ v1.4.0                                               ]
+======================================================================
+```
+
+**Runner & Logs Tab**
+Execute the shell scripts directly from the browser and monitor real-time output.
+
+```text
+======================================================================
+                      OCI Artifact Replicator UI
+======================================================================
+  Configuration      Charts    [ Runner & Logs ]
+----------------------------------------------------------------------
+ [ Run Fetch ]  [ Run Helm ]  [ Run Replicator ]  | [ rke-test v] [ Run Stage ]
+ 
+ Logs Viewer                              [x] Auto Refresh [ Refresh ] [ Clear ]
+ .---------------------------------------------------------------------------.
+ | [INFO] Starting replicator workflow...                                    |
+ | [INFO] Processing list: images/rancher-images.txt                         |
+ | [INFO] Fetching manifest for docker.io/rancher/rancher:v2.10.2            |
+ | [INFO] Copying to registry01.local/docker.io/rancher/rancher:v2.10.2      |
+ | [SUCCESS] Copied 125 MB in 4.2s                                           |
+ '---------------------------------------------------------------------------'
+======================================================================
+```

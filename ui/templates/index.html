@@ -171,6 +171,9 @@
                 <h3 style="display: flex; justify-content: space-between; align-items: center;">
                     Logs Viewer
                     <span style="display: flex; gap: 10px;">
+                        <label style="font-size: 14px; font-weight: normal; cursor: pointer; display: flex; align-items: center; margin-right: 10px;">
+                            <input type="checkbox" v-model="autoRefresh" style="margin-right: 5px;"> Auto Refresh
+                        </label>
                         <button class="btn" @click="refreshLog">Refresh Logs</button>
                         <button class="btn btn-danger" @click="deleteLog">Clear All Logs</button>
                     </span>
@@ -198,6 +201,7 @@
                 
                 const logs = ref('Loading logs...');
                 const stageName = ref('');
+                const autoRefresh = ref(true);
 
                 const initDefaults = () => {
                     if (!parsedConfig.value) parsedConfig.value = {};
@@ -306,11 +310,14 @@
 
                 onMounted(() => {
                     loadData(); refreshLog(); checkStatus();
-                    setInterval(checkStatus, 2000);
+                    setInterval(() => {
+                        checkStatus();
+                        if (autoRefresh.value) refreshLog();
+                    }, 2000);
                 });
 
                 return {
-                    currentTab, configMode, chartsMode, rawConfig, rawCharts, parsedConfig, parsedCharts, jobStatus, logs, stageName,
+                    currentTab, configMode, chartsMode, rawConfig, rawCharts, parsedConfig, parsedCharts, jobStatus, logs, stageName, autoRefresh,
                     toggleConfigMode, toggleChartsMode, saveConfig, saveCharts, runJob, runStage, refreshLog, deleteLog
                 };
             }
